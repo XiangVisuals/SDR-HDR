@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>SDR 转 HDR 批量转换</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 引入 JSZip 用于批量打包下载 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;700&display=swap');
+
+        body {
+            font-family: 'Noto Sans SC', sans-serif;
+            background-color: #09090b; /* Zinc 950 */
+            color: #f4f4f5;
+            margin: 0;
+            padding: 0;
+            height: 100vh;
+            overflow: hidden; /* 整体防滚动，内部区域独立滚动 */
+        }
+
+        .glass-panel {
+            background: rgba(24, 24, 27, 0.6);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+        }
+
+        /* Modern Range Slider */
+        input[type=range] {
+            -webkit-appearance: none;
+            width: 100%;
+            background: transparent;
+            height: 24px;
+        }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            height: 16px;
+            width: 16px;
+            border-radius: 50%;
+            background: #ffffff;
+            cursor: pointer;
+            margin-top: -6px;
+            box-shadow: 0 0 10px rgba(255, 255, 255, 0.8);
+            transition: transform 0.1s;
+        }
+        input[type=range]::-webkit-slider-thumb:hover {
+            transform: scale(1.2);
+        }
+        input[type=range]::-webkit-slider-runnable-track {
+            width: 100%;
+            height: 4px;
+            cursor: pointer;
+            background: linear-gradient(to right, #3f3f46, #71717a);
+            border-radius: 2px;
+        }
+        input[type=range]:focus { outline: none; }
+
+        /* Checkered Background for Images */
+        .checkered-bg {
+            background-image: repeating-conic-gradient(#18181b 0% 25%, #09090b 0% 50%);
+            background-position: 0 0, 10px 10px;
+            background-size: 20px 20px;
+        }
+
+        canvas, img.preview-img {
+            max-width: 100%;
+            max-height: 100%;
+            object-fit: contain;
+        }
+        canvas { color-scheme: dark; } /* 触发部分浏览器的 HDR 渲染 */
+
+        /* Custom Scrollbar */
+        ::-webkit-scrollbar { width: 4px; height: 4px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.2); border-radius: 10px; }
+
+        /* Thumbnail styling */
+        .thumb-item {
+            position: relative;
+            min-width: 64px;
+            width: 64px;
+            height: 64px;
+            border-radius: 0.5rem;
+            overflow: hidden;
+            cursor: pointer;
+            border: 2px solid transparent;
+            transition: all 0.2s;
+            background: #18181b;
+        }
+        .thumb-item.active {
+            border-color: #3b82f6; /* Blue 500 */
+            box-shadow: 0 0 10px rgba(59, 130, 246, 0.5);
+        }
+        .thumb-item img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+        .thumb-item .remove-btn {
+            position: absolute;
+            top: 2px;
+            right: 2px;
+            background: rgba(0,0,0,0.7);
+            border-radius: 50%;
+            width: 16px;
+            height: 16px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            opacity: 0;
+            transition: opacity 0.2s;
+        }
+        .thumb-item:hover .remove-btn { opacity: 1; }
+
+        /* Loader */
+        .loader {
+            border: 3px solid rgba(255,255,255,0.1);
+            border-top: 3px solid #fff;
+            border-radius: 50%;
+            width: 16px;
+            height: 16px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+</head>
+<body class="flex flex-col">
+
+    <!-- Header -->
+    <header class="flex-none px-4 py-3 border-b border-zinc-800/50 flex justify-between items-center bg-black/50 backdrop-blur-md z-10">
+        <div class="text-xl font-bold bg-gradient-to-r from-white to-zinc-400 -webkit-background-clip-text text-transparent" style="-webkit-background-clip: text; -webkit-text-fill-color: transparent;">
+            SDR 转 HDR 批量转换
+        </div>
+        <div class="text-[10px] sm:text-xs text-zinc-500 flex items-center gap-2" id="hdr-support-status">
+            正在检测硬件...
+        </div>
+    </header>
+
+    <!-- Main Workspace (Responsive: Row on Desktop, Column on Mobile) -->
+    <div class="flex-1 flex flex-col lg:flex-row overflow-hidden">
+        
+        <!-- Controls Panel (Left on Desktop, Bottom on Mobile) -->
+        <div class="w-full lg:w-[340px] flex-none flex flex-col border-b lg:border-b-0 lg:border-r border-zinc-800/50 bg-zinc-950/80 z-20 order-2 lg:order-1 h-[45vh] lg:h-auto overflow-y-auto p-4 gap-4">
+            
+            <!-- Upload Area -->
+            <div class="glass-panel rounded-xl p-4">
+                <div id="upload-zone" class="border-2 border-dashed border-zinc-700 hover:border-blue-500 rounded-lg p-4 text-center cursor-pointer transition-colors relative group">
+                    <!-- Multiple files support added here -->
+                    <input type="file" id="file-input" multiple accept="image/jpeg, image/png, image/webp" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10">
+                    <svg class="mx-auto h-6 w-6 text-zinc-500 group-hover:text-blue-400 transition-colors mb-1" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M12 4v16m8-8H4" />
+                    </svg>
+                    <p class="text-xs text-zinc-300 font-medium">点击或拖拽添加图片</p>
+                    <p class="text-[10px] text-zinc-600 mt-1">支持批量导入多图</p>
+                </div>
+            </div>
+
+            <!-- Parameters -->
+            <div class="glass-panel rounded-xl p-4 flex-1 relative">
+                <div id="controls-mask" class="absolute inset-0 bg-zinc-900/80 backdrop-blur-sm z-20 flex items-center justify-center rounded-xl transition-opacity duration-300">
+                    <span class="text-xs text-zinc-400 bg-zinc-800 px-3 py-1 rounded-full border border-zinc-700">请先添加图片</span>
+                </div>
+
+                <div class="flex justify-between items-center mb-4">
+                    <h2 class="text-sm font-semibold text-zinc-200 uppercase tracking-wider">HDR 扩展调色</h2>
+                    <button id="btn-reset" class="text-[10px] bg-zinc-800 hover:bg-zinc-700 px-2 py-1 rounded text-zinc-300 transition-colors">重置</button>
+                </div>
+
+                <!-- Peak Luminance -->
+                <div class="mb-5">
+                    <div class="flex justify-between items-end mb-1">
+                        <label class="text-xs font-medium text-zinc-300">高光亮度扩展 (Max Lum)</label>
+                        <span id="val-peak" class="text-[10px] font-mono bg-black px-1.5 py-0.5 rounded text-blue-300 border border-zinc-800">4.0</span>
+                    </div>
+                    <input type="range" id="param-peak" min="1.0" max="10.0" step="0.1" value="4.0">
+                </div>
+
+                <!-- SDR White (Default 1.0 per request) -->
+                <div class="mb-5">
+                    <div class="flex justify-between items-end mb-1">
+                        <label class="text-xs font-medium text-zinc-300" title="定义多亮的值开始扩展。设为1.0表示只影响极亮部分。">SDR 基准白 (SDR White)</label>
+                        <span id="val-white" class="text-[10px] font-mono bg-black px-1.5 py-0.5 rounded text-blue-300 border border-zinc-800">1.0</span>
+                    </div>
+                    <input type="range" id="param-white" min="0.1" max="1.0" step="0.05" value="1.0">
+                </div>
+
+                <!-- Gamma -->
+                <div class="mb-5">
+                    <div class="flex justify-between items-end mb-1">
+                        <label class="text-xs font-medium text-zinc-300">暗部对比度 (Shadows)</label>
+                        <span id="val-gamma" class="text-[10px] font-mono bg-black px-1.5 py-0.5 rounded text-blue-300 border border-zinc-800">0.5</span>
+                    </div>
+                    <input type="range" id="param-gamma" min="0.1" max="2.0" step="0.05" value="0.5">
+                </div>
+                
+                <!-- Saturation Compensation (New!) -->
+                <div class="mb-5">
+                    <div class="flex justify-between items-end mb-1">
+                        <label class="text-xs font-medium text-zinc-300" title="降低此值可缓解高光区域色彩过于鲜艳(发黄/发红)的问题。">色彩保留 (Sat Comp)</label>
+                        <span id="val-sat" class="text-[10px] font-mono bg-black px-1.5 py-0.5 rounded text-blue-300 border border-zinc-800">0.85</span>
+                    </div>
+                    <input type="range" id="param-sat" min="0.0" max="1.5" step="0.05" value="0.85">
+                    <p class="text-[9px] text-zinc-600 mt-1 leading-tight">数值越小，高光越趋近纯白；数值越大，色彩越浓烈。</p>
+                </div>
+            </div>
+
+            <!-- Export Section -->
+            <div class="glass-panel rounded-xl p-4 mt-auto">
+                <select id="export-format" class="w-full bg-zinc-900 text-zinc-200 text-xs rounded-lg px-3 py-2 border border-zinc-700 outline-none mb-3">
+                    <option value="image/avif">导出为 AVIF (最佳 HDR 支持)</option>
+                    <option value="image/heic">导出为 HEIF (苹果/Mac)</option>
+                    <option value="image/png">导出为 PNG (兼容模式)</option>
+                </select>
+                
+                <div class="flex gap-2">
+                    <button id="btn-save-current" class="flex-1 py-2 bg-zinc-800 text-white text-xs font-medium rounded-lg hover:bg-zinc-700 transition-colors flex items-center justify-center gap-1">
+                        导出当前
+                    </button>
+                    <button id="btn-save-all" class="flex-1 py-2 bg-blue-600 text-white text-xs font-medium rounded-lg hover:bg-blue-500 transition-colors flex items-center justify-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed">
+                        批量打包 (<span id="batch-count">0</span>)
+                    </button>
+                </div>
+                
+                <!-- Progress bar for batch -->
+                <div id="batch-progress-container" class="hidden mt-3">
+                    <div class="w-full bg-zinc-800 rounded-full h-1.5">
+                        <div id="batch-progress-bar" class="bg-blue-500 h-1.5 rounded-full" style="width: 0%"></div>
+                    </div>
+                    <p id="batch-status-text" class="text-[10px] text-zinc-400 mt-1 text-center">正在处理 1 / 5 ...</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Viewer Area (Right on Desktop, Top on Mobile) -->
+        <div class="flex-1 flex flex-col order-1 lg:order-2 bg-black min-h-0 relative">
+            
+            <div id="initial-prompt" class="absolute inset-0 flex flex-col items-center justify-center text-zinc-600 z-10 pointer-events-none">
+                <svg class="w-12 h-12 mb-3 opacity-30" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                </svg>
+                <p class="text-sm">尚未导入图片</p>
+            </div>
+
+            <!-- Double View Grid -->
+            <div id="comparison-grid" class="hidden flex-1 grid grid-cols-1 md:grid-cols-2 gap-[1px] bg-zinc-800/50 min-h-0 p-2 md:p-4">
+                <!-- Original SDR -->
+                <div class="relative bg-black rounded-lg md:rounded-l-xl overflow-hidden flex items-center justify-center checkered-bg h-full min-h-[150px]">
+                    <img id="sdr-image-display" class="preview-img" alt="Original">
+                    <div class="absolute top-2 left-2 bg-black/60 backdrop-blur text-zinc-300 px-2 py-1 rounded text-[10px] border border-white/10 pointer-events-none">
+                        原始 SDR
+                    </div>
+                </div>
+                
+                <!-- HDR Canvas -->
+                <div class="relative bg-black rounded-lg md:rounded-r-xl overflow-hidden flex items-center justify-center checkered-bg h-full min-h-[150px]">
+                    <canvas id="hdr-canvas"></canvas>
+                    <div class="absolute top-2 left-2 bg-blue-900/40 backdrop-blur text-blue-300 px-2 py-1 rounded text-[10px] border border-blue-500/30 pointer-events-none flex items-center gap-1.5">
+                        <span class="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse"></span>
+                        HDR 处理后
+                    </div>
+                </div>
+            </div>
+
+            <!-- Bottom Gallery Strip -->
+            <div class="h-20 lg:h-24 bg-zinc-900/90 border-t border-zinc-800/50 flex items-center px-2 lg:px-4 gap-2 overflow-x-auto flex-none w-full" id="gallery-strip">
+                <!-- Thumbnails will be injected here -->
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // === Shaders ===
+        const vsSource = `#version 300 es
+            in vec2 a_position;
+            in vec2 a_texCoord;
+            out vec2 v_texCoord;
+            void main() {
+                gl_Position = vec4(a_position, 0.0, 1.0);
+                v_texCoord = a_texCoord;
+            }
+        `;
+
+        const fsSource = `#version 300 es
+            precision highp float;
+            precision highp sampler2D;
+
+            uniform sampler2D u_image;
+            uniform float u_peakLum;   
+            uniform float u_sdrWhite;  
+            uniform float u_gamma;     
+            uniform float u_satComp; // 色彩保留系数
+
+            in vec2 v_texCoord;
+            out vec4 outColor;
+
+            vec3 srgbToLinear(vec3 c) {
+                bvec3 isLow = lessThanEqual(c, vec3(0.04045));
+                vec3 lowVal = c / 12.92;
+                vec3 highVal = pow((c + 0.055) / 1.055, vec3(2.4));
+                return mix(highVal, lowVal, vec3(isLow));
+            }
+
+            float getLuminance(vec3 color) {
+                return dot(color, vec3(0.2126, 0.7152, 0.0722));
+            }
+
+            void main() {
+                vec4 texColor = texture(u_image, vec2(v_texCoord.x, 1.0 - v_texCoord.y));
+                vec3 linearSrgb = srgbToLinear(texColor.rgb);
+                
+                float lumaSdr = getLuminance(linearSrgb);
+                float lumaSafe = max(lumaSdr, 0.00001);
+                
+                float lumaHdr = lumaSdr;
+                lumaHdr = pow(lumaHdr, u_gamma);
+
+                // 核心修复1: 避免 SDR White = 1.0 导致的除零崩溃
+                float safeWhite = min(u_sdrWhite, 0.999);
+
+                if (lumaHdr > safeWhite) {
+                    float highlightVal = (lumaHdr - safeWhite) / (1.0 - safeWhite);
+                    lumaHdr = safeWhite + (highlightVal * highlightVal) * (u_peakLum - safeWhite);
+                }
+
+                vec3 colorRatio = linearSrgb / lumaSafe;
+                
+                // 核心修复2: 色彩保留与去饱和控制
+                // 使用幂运算进行饱和度补偿。u_satComp越小，颜色比例越接近1(灰白)，降低高光溢出。
+                vec3 compRatio = pow(max(colorRatio, vec3(0.0)), vec3(u_satComp));
+                
+                vec3 hdrLinearColor = compRatio * lumaHdr;
+
+                // 强行限制不合理的高频噪点，保证画面干净
+                hdrLinearColor = max(hdrLinearColor, vec3(0.0));
+
+                outColor = vec4(hdrLinearColor, texColor.a);
+            }
+        `;
+
+        // === Application State ===
+        const AppState = {
+            gl: null,
+            program: null,
+            texture: null,
+            renderTimeout: null,
+            images: [], // { id, file, imgObj, url }
+            activeIndex: -1,
+            
+            // 默认参数更新
+            params: {
+                peakLum: 4.0,
+                sdrWhite: 1.0, // 根据要求默认设为1.0
+                gamma: 0.5,
+                satComp: 0.85  // 默认开启一定的饱和度压制
+            },
+            
+            defaultParams: {
+                peakLum: 4.0,
+                sdrWhite: 1.0,
+                gamma: 0.5,
+                satComp: 0.85
+            },
+            locations: {}
+        };
+
+        const DOM = {
+            canvas: document.getElementById('hdr-canvas'),
+            sdrImage: document.getElementById('sdr-image-display'),
+            grid: document.getElementById('comparison-grid'),
+            fileInput: document.getElementById('file-input'),
+            uploadZone: document.getElementById('upload-zone'),
+            prompt: document.getElementById('initial-prompt'),
+            mask: document.getElementById('controls-mask'),
+            status: document.getElementById('hdr-support-status'),
+            gallery: document.getElementById('gallery-strip'),
+            
+            pPeak: document.getElementById('param-peak'),
+            vPeak: document.getElementById('val-peak'),
+            pWhite: document.getElementById('param-white'),
+            vWhite: document.getElementById('val-white'),
+            pGamma: document.getElementById('param-gamma'),
+            vGamma: document.getElementById('val-gamma'),
+            pSat: document.getElementById('param-sat'),
+            vSat: document.getElementById('val-sat'),
+            
+            btnReset: document.getElementById('btn-reset'),
+            btnSaveCurrent: document.getElementById('btn-save-current'),
+            btnSaveAll: document.getElementById('btn-save-all'),
+            exportFormat: document.getElementById('export-format'),
+            batchCount: document.getElementById('batch-count'),
+            
+            progressContainer: document.getElementById('batch-progress-container'),
+            progressBar: document.getElementById('batch-progress-bar'),
+            progressText: document.getElementById('batch-status-text'),
+        };
+
+        // --- STREAMING_CHUNK:Core Engine ---
+        function checkHardware() {
+            if (window.matchMedia('(dynamic-range: high)').matches) {
+                DOM.status.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-500"></span>已启用 XDR/HDR 渲染`;
+                DOM.status.classList.add("text-emerald-400");
+                return true;
+            } else {
+                DOM.status.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-500"></span>SDR 显示器 (预览受限)`;
+                DOM.status.classList.add("text-amber-500");
+                return false;
+            }
+        }
+
+        function initWebGL() {
+            const gl = DOM.canvas.getContext('webgl2', {
+                alpha: false,
+                depth: false,
+                antialias: false,
+                colorSpace: 'display-p3',
+                preserveDrawingBuffer: true 
+            });
+            
+            if (!gl) {
+                alert("浏览器不支持 WebGL2。");
+                return false;
+            }
+            AppState.gl = gl;
+
+            const compile = (type, src) => {
+                const s = gl.createShader(type);
+                gl.shaderSource(s, src);
+                gl.compileShader(s);
+                if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+                    console.error("Shader Err:", gl.getShaderInfoLog(s));
+                    return null;
+                }
+                return s;
+            };
+
+            const prog = gl.createProgram();
+            gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSource));
+            gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSource));
+            gl.linkProgram(prog);
+            AppState.program = prog;
+
+            const posBuffer = gl.createBuffer();
+            gl.bindBuffer(gl.ARRAY_BUFFER, posBuffer);
+            gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW);
+            AppState.locations.pos = gl.getAttribLocation(prog, "a_position");
+            gl.enableVertexAttribArray(AppState.locations.pos);
+            gl.vertexAttribPointer(AppState.locations.pos, 2, gl.FLOAT, false, 0, 0);
+
+            const tcBuffer = gl.createBuffer();
+            gl.bindBuffer(gl.ARRAY_BUFFER, tcBuffer);
+            gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0,0, 1,0, 0,1, 0,1, 1,0, 1,1]), gl.STATIC_DRAW);
+            AppState.locations.tc = gl.getAttribLocation(prog, "a_texCoord");
+            gl.enableVertexAttribArray(AppState.locations.tc);
+            gl.vertexAttribPointer(AppState.locations.tc, 2, gl.FLOAT, false, 0, 0);
+
+            AppState.locations.image = gl.getUniformLocation(prog, "u_image");
+            AppState.locations.peakLum = gl.getUniformLocation(prog, "u_peakLum");
+            AppState.locations.sdrWhite = gl.getUniformLocation(prog, "u_sdrWhite");
+            AppState.locations.gamma = gl.getUniformLocation(prog, "u_gamma");
+            AppState.locations.satComp = gl.getUniformLocation(prog, "u_satComp");
+
+            return true;
+        }
+
+        // --- STREAMING_CHUNK:Image Pipeline ---
+        function handleFiles(files) {
+            if (!files || files.length === 0) return;
+            
+            DOM.prompt.classList.add('hidden');
+            DOM.grid.classList.remove('hidden');
+            DOM.mask.style.opacity = '0';
+            setTimeout(() => DOM.mask.classList.add('hidden'), 300);
+
+            Array.from(files).forEach(file => {
+                if (!file.type.startsWith('image/')) return;
+                
+                const id = Date.now() + Math.random().toString(36).substr(2, 5);
+                const url = URL.createObjectURL(file);
+                
+                const img = new Image();
+                img.onload = () => {
+                    AppState.images.push({ id, file, imgObj: img, url });
+                    createThumbnail(id, url);
+                    
+                    // Update batch count button
+                    DOM.batchCount.textContent = AppState.images.length;
+                    DOM.btnSaveAll.disabled = AppState.images.length === 0;
+
+                    if (AppState.activeIndex === -1) {
+                        setActiveImage(id);
+                    }
+                };
+                img.src = url;
+            });
+        }
+
+        function createThumbnail(id, url) {
+            const div = document.createElement('div');
+            div.className = 'thumb-item flex-none';
+            div.id = `thumb-${id}`;
+            div.onclick = () => setActiveImage(id);
+            
+            div.innerHTML = `
+                <img src="${url}" alt="thumb">
+                <div class="remove-btn text-white cursor-pointer" onclick="event.stopPropagation(); removeImage('${id}')">
+                    <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                </div>
+            `;
+            DOM.gallery.appendChild(div);
+        }
+
+        function removeImage(id) {
+            const index = AppState.images.findIndex(img => img.id === id);
+            if (index > -1) {
+                URL.revokeObjectURL(AppState.images[index].url);
+                AppState.images.splice(index, 1);
+                document.getElementById(`thumb-${id}`).remove();
+                
+                DOM.batchCount.textContent = AppState.images.length;
+                DOM.btnSaveAll.disabled = AppState.images.length === 0;
+
+                if (AppState.images.length === 0) {
+                    AppState.activeIndex = -1;
+                    DOM.prompt.classList.remove('hidden');
+                    DOM.grid.classList.add('hidden');
+                    DOM.mask.classList.remove('hidden');
+                    DOM.mask.style.opacity = '1';
+                } else if (AppState.images[AppState.activeIndex]?.id === id || AppState.activeIndex >= AppState.images.length) {
+                    // Switch to first available if active was deleted
+                    setActiveImage(AppState.images[0].id);
+                }
+            }
+        }
+
+        function setActiveImage(id) {
+            // Update UI selection
+            document.querySelectorAll('.thumb-item').forEach(el => el.classList.remove('active'));
+            const thumb = document.getElementById(`thumb-${id}`);
+            if(thumb) thumb.classList.add('active');
+
+            const index = AppState.images.findIndex(img => img.id === id);
+            if (index === -1) return;
+            
+            AppState.activeIndex = index;
+            const imgData = AppState.images[index];
+            
+            // Set SDR preview
+            DOM.sdrImage.src = imgData.url;
+            
+            // Setup WebGL texture
+            setupTexture(imgData.imgObj);
+            
+            const gl = AppState.gl;
+            gl.canvas.width = imgData.imgObj.width;
+            gl.canvas.height = imgData.imgObj.height;
+
+            requestRender();
+        }
+
+        function setupTexture(img) {
+            const gl = AppState.gl;
+            if (AppState.texture) gl.deleteTexture(AppState.texture);
+            
+            AppState.texture = gl.createTexture();
+            gl.bindTexture(gl.TEXTURE_2D, AppState.texture);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+        }
+
+        function requestRender() {
+            if (AppState.renderTimeout) cancelAnimationFrame(AppState.renderTimeout);
+            AppState.renderTimeout = requestAnimationFrame(render);
+        }
+
+        function render() {
+            const gl = AppState.gl;
+            if (!gl || !AppState.texture) return;
+
+            gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
+            gl.clearColor(0,0,0,1);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+
+            gl.useProgram(AppState.program);
+
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, AppState.texture);
+            gl.uniform1i(AppState.locations.image, 0);
+
+            gl.uniform1f(AppState.locations.peakLum, AppState.params.peakLum);
+            gl.uniform1f(AppState.locations.sdrWhite, AppState.params.sdrWhite);
+            gl.uniform1f(AppState.locations.gamma, AppState.params.gamma);
+            gl.uniform1f(AppState.locations.satComp, AppState.params.satComp);
+
+            gl.drawArrays(gl.TRIANGLES, 0, 6);
+        }
+
+        // --- STREAMING_CHUNK:Export & Batch Logic ---
+        
+        // 核心容错导出函数
+        const attemptToBlob = (format, q) => {
+            return new Promise((resolve) => {
+                try {
+                    DOM.canvas.toBlob((blob) => resolve(blob), format, q);
+                } catch (e) { resolve(null); }
+            });
+        };
+
+        async function getRenderedBlob() {
+            render(); // 确保画面最新
+            const targetFormat = DOM.exportFormat.value;
+            let blob = await attemptToBlob(targetFormat, 1.0);
+
+            if (!blob && targetFormat !== 'image/png') {
+                blob = await attemptToBlob('image/png', 1.0);
+            }
+            if (!blob) {
+                blob = await attemptToBlob('image/jpeg', 0.95);
+            }
+            return blob;
+        }
+
+        function getFileExtension(type) {
+            if (type === 'image/heic') return 'heic';
+            if (type === 'image/heif') return 'heif';
+            if (type === 'image/avif') return 'avif';
+            if (type === 'image/jpeg') return 'jpg';
+            if (type === 'image/webp') return 'webp';
+            return 'png';
+        }
+
+        DOM.btnSaveCurrent.addEventListener('click', async () => {
+            if (AppState.activeIndex === -1) return;
+            
+            const originalText = DOM.btnSaveCurrent.innerHTML;
+            DOM.btnSaveCurrent.innerHTML = '<div class="loader"></div>';
+            DOM.btnSaveCurrent.disabled = true;
+
+            const blob = await getRenderedBlob();
+            
+            DOM.btnSaveCurrent.innerHTML = originalText;
+            DOM.btnSaveCurrent.disabled = false;
+
+            if (!blob) { alert("导出失败：图片过大或内存不足。"); return; }
+            
+            const ext = getFileExtension(blob.type);
+            const originalName = AppState.images[AppState.activeIndex].file.name.split('.')[0];
+            
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${originalName}_HDR.${ext}`;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        });
+
+        DOM.btnSaveAll.addEventListener('click', async () => {
+            if (AppState.images.length === 0) return;
+            
+            // UI Setup
+            DOM.btnSaveAll.disabled = true;
+            DOM.btnSaveCurrent.disabled = true;
+            DOM.progressContainer.classList.remove('hidden');
+            
+            const zip = new JSZip();
+            const total = AppState.images.length;
+            
+            // Remember current active index to restore later
+            const initialActiveIndex = AppState.activeIndex;
+
+            for (let i = 0; i < total; i++) {
+                DOM.progressText.textContent = `正在渲染 ${i + 1} / ${total} ...`;
+                DOM.progressBar.style.width = `${((i) / total) * 100}%`;
+                
+                const imgData = AppState.images[i];
+                // Force render this image
+                setupTexture(imgData.imgObj);
+                AppState.gl.canvas.width = imgData.imgObj.width;
+                AppState.gl.canvas.height = imgData.imgObj.height;
+                
+                const blob = await getRenderedBlob();
+                if (blob) {
+                    const ext = getFileExtension(blob.type);
+                    const name = imgData.file.name.split('.')[0];
+                    // Add to zip
+                    zip.file(`${name}_HDR.${ext}`, blob);
+                }
+            }
+
+            DOM.progressText.textContent = "正在打包 ZIP ...";
+            DOM.progressBar.style.width = "95%";
+
+            // Generate ZIP
+            try {
+                const zipContent = await zip.generateAsync({type:"blob"});
+                const url = URL.createObjectURL(zipContent);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `HDR_Batch_${Date.now()}.zip`;
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+            } catch (e) {
+                alert("打包 ZIP 失败：" + e.message);
+            }
+
+            // Restore UI
+            DOM.progressContainer.classList.add('hidden');
+            DOM.btnSaveAll.disabled = false;
+            DOM.btnSaveCurrent.disabled = false;
+            
+            // Restore original image view
+            setActiveImage(AppState.images[initialActiveIndex].id);
+        });
+
+        // --- STREAMING_CHUNK:Events ---
+        function setupEvents() {
+            DOM.fileInput.addEventListener('change', (e) => handleFiles(e.target.files));
+
+            DOM.uploadZone.addEventListener('dragover', (e) => { e.preventDefault(); DOM.uploadZone.classList.add('border-blue-500'); });
+            DOM.uploadZone.addEventListener('dragleave', () => DOM.uploadZone.classList.remove('border-blue-500'));
+            DOM.uploadZone.addEventListener('drop', (e) => {
+                e.preventDefault();
+                DOM.uploadZone.classList.remove('border-blue-500');
+                handleFiles(e.dataTransfer.files);
+            });
+
+            const bindParam = (input, disp, key, isFloat = 2) => {
+                input.addEventListener('input', (e) => {
+                    const val = parseFloat(e.target.value);
+                    disp.textContent = val.toFixed(isFloat);
+                    AppState.params[key] = val;
+                    requestRender();
+                });
+            };
+            
+            bindParam(DOM.pPeak, DOM.vPeak, 'peakLum', 1);
+            bindParam(DOM.pWhite, DOM.vWhite, 'sdrWhite', 2);
+            bindParam(DOM.pGamma, DOM.vGamma, 'gamma', 2);
+            bindParam(DOM.pSat, DOM.vSat, 'satComp', 2);
+
+            DOM.btnReset.addEventListener('click', () => {
+                AppState.params = {...AppState.defaultParams};
+                
+                DOM.pPeak.value = AppState.params.peakLum; DOM.vPeak.textContent = AppState.params.peakLum.toFixed(1);
+                DOM.pWhite.value = AppState.params.sdrWhite; DOM.vWhite.textContent = AppState.params.sdrWhite.toFixed(2);
+                DOM.pGamma.value = AppState.params.gamma; DOM.vGamma.textContent = AppState.params.gamma.toFixed(2);
+                DOM.pSat.value = AppState.params.satComp; DOM.vSat.textContent = AppState.params.satComp.toFixed(2);
+                
+                requestRender();
+            });
+        }
+
+        window.onload = () => {
+            checkHardware();
+            if (initWebGL()) {
+                setupEvents();
+            }
+        };
+    </script>
+</body>
+</html>
